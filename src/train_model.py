@@ -12,10 +12,11 @@ from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.ensemble import GradientBoostingClassifier
-from sklearn.metrics import classification_report, roc_auc_score
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.metrics import classification_report
 
 from src.data_loader import load_data
+from src.evaluation import evaluate_business_metrics
 from src.feature_engineering import build_feature_dataset
 
 
@@ -28,20 +29,15 @@ def train_model():
     print("Loading data...")
     df = load_data(DATA_PATH)
 
-    # Build feature dataset
     print("Building features...")
     X, y, _, df_features = build_feature_dataset(df)
+
+    # Remove identifiers and leakage columns
     df_features = df_features.drop(columns=["customerID", "Churn"], errors="ignore")
 
-    # Drop identifier columns if present
-    df_features = df_features.drop(columns=["customerID"], errors="ignore")
-
-    # Identify column types
-    numeric_features = df_features.select_dtypes(include=["int64", "float64"]).columns
-    categorical_features = [
-        c for c in df_features.select_dtypes(include=["object", "category"]).columns
-        if c != "Churn"
-    ]
+    # Identify feature types
+    numeric_features = df_features.select_dtypes(include=["number"]).columns
+    categorical_features = df_features.select_dtypes(include=["object", "category"]).columns
 
     print("Numeric features:", list(numeric_features))
     print("Categorical features:", list(categorical_features))
@@ -54,15 +50,17 @@ def train_model():
         ]
     )
 
-    # Full pipeline
+    # Base model
     base_model = GradientBoostingClassifier(random_state=42)
 
+    # Calibrated model for smoother probabilities
     calibrated_model = CalibratedClassifierCV(
         base_model,
         method="sigmoid",
         cv=5
     )
 
+    # Pipeline
     model = Pipeline(
         steps=[
             ("preprocessor", preprocessor),
@@ -72,23 +70,31 @@ def train_model():
 
     # Train-test split
     X_train, X_test, y_train, y_test = train_test_split(
-        df_features, y, test_size=0.2, random_state=42, stratify=y
+        df_features,
+        y,
+        test_size=0.2,
+        random_state=42,
+        stratify=y
     )
 
     print("Training model...")
     model.fit(X_train, y_train)
 
-    # Evaluate
     print("Evaluating model...")
+
     y_pred = model.predict(X_test)
     y_proba = model.predict_proba(X_test)[:, 1]
+
+    metrics = evaluate_business_metrics(y_test, y_pred, y_proba)
+
+    print("\nEvaluation Metrics")
+    for k, v in metrics.items():
+        print(f"{k}: {v}")
 
     print("\nClassification Report:")
     print(classification_report(y_test, y_pred))
 
-    print("ROC-AUC:", roc_auc_score(y_test, y_proba))
-
-    # Save pipeline
+    # Save trained pipeline
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, MODEL_PATH)
 
